@@ -49,6 +49,7 @@ from official_ik_bridge import (
     OfficialIKConfig,
 )
 from so100_control import DEFAULT_PORT, DEFAULT_ROBOT_ID
+from so100_control import DEFAULT_EASING, DEFAULT_MOVE_RATE_HZ
 
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -292,6 +293,8 @@ def build_bridge(args) -> OfficialIKBridge:
         port=args.port or DEFAULT_PORT,
         robot_id=args.robot_id or DEFAULT_ROBOT_ID,
         move_duration=getattr(args, "duration", 3.0),
+        move_rate_hz=getattr(args, "move_rate_hz", DEFAULT_MOVE_RATE_HZ),
+        easing=getattr(args, "easing", DEFAULT_EASING),
         orientation_weight=getattr(args, "orientation_weight", 0.2),
     )
     return OfficialIKBridge(config)
@@ -414,7 +417,12 @@ def cmd_move_xyz(args) -> int:
         if args.dry_run:
             return 0
 
-        obs_after = bridge.robot.move_to_action(action, duration=args.duration)
+        obs_after = bridge.robot.move_to_action(
+            action,
+            duration=args.duration,
+            hz=args.move_rate_hz,
+            easing=args.easing,
+        )
         print(json.dumps({
             "success": True,
             "observation_after": obs_after,
@@ -429,7 +437,12 @@ def return_to_ready_pose(bridge: OfficialIKBridge, args, log=print) -> dict | No
     if args.dry_run or args.no_return_pose:
         return None
     log("[move-tag] returning to ready pose")
-    return bridge.robot.move_to_action(READY_POSE, duration=args.return_duration)
+    return bridge.robot.move_to_action(
+        READY_POSE,
+        duration=args.return_duration,
+        hz=args.move_rate_hz,
+        easing=args.easing,
+    )
 
 
 def run_move_tag_flow(args, object_id: int, offset: np.ndarray, tolerances: np.ndarray, log=print) -> dict:
@@ -504,7 +517,12 @@ def run_move_tag_flow(args, object_id: int, offset: np.ndarray, tolerances: np.n
                     "refusing to move. Use --allow-bad-prediction to override."
                 )
 
-            obs_after = bridge.robot.move_to_action(action, duration=args.duration)
+            obs_after = bridge.robot.move_to_action(
+                action,
+                duration=args.duration,
+                hz=args.move_rate_hz,
+                easing=args.easing,
+            )
             actual_xyz = bridge.fk_xyz(current_obs=obs_after)
             actual_error = actual_xyz - target_base
             actual_error_norm = float(np.linalg.norm(actual_error))
@@ -745,6 +763,8 @@ def build_parser():
     move_xyz.add_argument("--pitch", type=float, default=0.0)
     move_xyz.add_argument("--yaw", type=float, default=0.0)
     move_xyz.add_argument("--duration", type=float, default=3.0)
+    move_xyz.add_argument("--move-rate-hz", type=float, default=DEFAULT_MOVE_RATE_HZ)
+    move_xyz.add_argument("--easing", choices=["smoothstep", "linear"], default=DEFAULT_EASING)
     move_xyz.add_argument("--orientation-weight", type=float, default=0.2)
     move_xyz.add_argument("--free-orientation", action="store_true")
     move_xyz.add_argument("--dry-run", action="store_true")
@@ -763,6 +783,8 @@ def build_parser():
     move_tag.add_argument("--yaw", type=float, default=0.0)
     move_tag.add_argument("--timeout", type=float, default=TAG_DETECTION_TIMEOUT)
     move_tag.add_argument("--duration", type=float, default=3.0)
+    move_tag.add_argument("--move-rate-hz", type=float, default=DEFAULT_MOVE_RATE_HZ)
+    move_tag.add_argument("--easing", choices=["smoothstep", "linear"], default=DEFAULT_EASING)
     move_tag.add_argument("--iterations", type=int, default=1)
     move_tag.add_argument("--tolerance-x", type=float, default=None)
     move_tag.add_argument("--tolerance-y", type=float, default=None)
@@ -796,6 +818,8 @@ def build_parser():
     move_object.add_argument("--yaw", type=float, default=0.0)
     move_object.add_argument("--timeout", type=float, default=TAG_DETECTION_TIMEOUT)
     move_object.add_argument("--duration", type=float, default=3.0)
+    move_object.add_argument("--move-rate-hz", type=float, default=DEFAULT_MOVE_RATE_HZ)
+    move_object.add_argument("--easing", choices=["smoothstep", "linear"], default=DEFAULT_EASING)
     move_object.add_argument("--iterations", type=int, default=1)
     move_object.add_argument("--tolerance-x", type=float, default=None)
     move_object.add_argument("--tolerance-y", type=float, default=None)

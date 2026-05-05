@@ -20,7 +20,14 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - import-time fallback for help/inspection
     np = None
 
-from so100_control import DEFAULT_PORT, DEFAULT_ROBOT_ID, SO100Controller, clamp_joint
+from so100_control import (
+    DEFAULT_EASING,
+    DEFAULT_MOVE_RATE_HZ,
+    DEFAULT_PORT,
+    DEFAULT_ROBOT_ID,
+    SO100Controller,
+    clamp_joint,
+)
 
 
 DEFAULT_TARGET_FRAME_NAME = "gripper_frame_link"
@@ -65,6 +72,8 @@ class OfficialIKConfig:
     port: str = DEFAULT_PORT
     robot_id: str = DEFAULT_ROBOT_ID
     move_duration: float = 3.0
+    move_rate_hz: float = DEFAULT_MOVE_RATE_HZ
+    easing: str = DEFAULT_EASING
     max_wrist_flex_delta_deg: float = 45.0
     orientation_weight: float = 0.2
 
@@ -244,7 +253,12 @@ class OfficialIKBridge:
             action["gripper.pos"] = clamp_joint("gripper.pos", gripper)
 
         move_duration = self.config.move_duration if duration is None else float(duration)
-        return self.robot.move_to_action(action, duration=move_duration)
+        return self.robot.move_to_action(
+            action,
+            duration=move_duration,
+            hz=self.config.move_rate_hz,
+            easing=self.config.easing,
+        )
 
     def fk(self, current_obs: dict | None = None) -> np.ndarray:
         kin = self.get_kinematics()

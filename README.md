@@ -89,6 +89,8 @@ Current behavior:
 
 - Each iteration detects the tag, solves IK, moves once, then checks FK error.
 - `--duration 3` means each movement step takes 3 seconds.
+- `--move-rate-hz 50` sends smoother interpolated joint actions.
+- `--easing smoothstep` eases in/out instead of moving linearly.
 - `--iterations 10` means it can retry up to 10 detect -> IK -> move cycles.
 - The script stops early when FK error is inside the tolerance.
 - After success or max iterations, the arm returns to the configured ready pose.
@@ -108,6 +110,21 @@ Current ready pose:
 ```
 
 Use `--no-return-pose` to skip returning, or `--return-duration` to change the return movement duration.
+
+Movement smoothing defaults:
+
+```text
+--move-rate-hz 50
+--easing smoothstep
+```
+
+For debugging, linear motion is still available:
+
+```bash
+sudo python ik_reference_demo.py move-object \
+  --name 美工刀 \
+  --easing linear
+```
 
 ## Agent Object Commands
 

@@ -10,6 +10,8 @@ import time
 
 DEFAULT_PORT = "/dev/cu.usbmodem5AE70453851"
 DEFAULT_ROBOT_ID = "my_follower_arm"
+DEFAULT_MOVE_RATE_HZ = 70.0
+DEFAULT_EASING = "smoothstep"
 
 ARM_JOINTS = [
     "shoulder_pan.pos",
@@ -49,6 +51,15 @@ JOINT_LIMITS_DEG = {
 def clamp_joint(joint, value):
     lower, upper = JOINT_LIMITS_DEG.get(joint, (-180.0, 180.0))
     return round(max(lower, min(upper, float(value))), 2)
+
+
+def easing_value(t, mode=DEFAULT_EASING):
+    t = max(0.0, min(1.0, float(t)))
+    if mode == "linear":
+        return t
+    if mode == "smoothstep":
+        return t * t * (3.0 - 2.0 * t)
+    raise ValueError(f"unknown easing: {mode}")
 
 
 class SO100Controller:
@@ -93,9 +104,9 @@ class SO100Controller:
                 action[joint] = clamp_joint(joint, value)
         return action
 
-    def move_to_action(self, target_updates, duration=0.5, hz=20.0):
+    def move_to_action(self, target_updates, duration=0.5, hz=DEFAULT_MOVE_RATE_HZ, easing=DEFAULT_EASING):
         duration = max(float(duration), 0.0)
-        hz = max(float(hz), 1.0)
+        hz = max(1.0, min(float(hz), 100.0))
 
         obs = self.get_observation()
         start = self.build_action(obs)
@@ -111,9 +122,10 @@ class SO100Controller:
 
         for step in range(1, steps + 1):
             t = step / steps
+            eased_t = easing_value(t, easing)
             interp = {}
             for joint in target:
-                interp[joint] = round(start[joint] + (target[joint] - start[joint]) * t, 2)
+                interp[joint] = round(start[joint] + (target[joint] - start[joint]) * eased_t, 2)
             self.send_action(interp)
 
             sleep_time = start_time + step * step_duration - time.monotonic()
@@ -123,14 +135,13 @@ class SO100Controller:
         self.send_action(target)
         return self.get_observation()
 
-    def move_delta(self, deltas, duration=0.5):
+    def move_delta(self, deltas, duration=0.5, hz=DEFAULT_MOVE_RATE_HZ, easing=DEFAULT_EASING):
         obs = self.get_observation()
         updates = {}
         for joint, delta in deltas.items():
             if joint in obs:
                 updates[joint] = float(obs[joint]) + float(delta)
-        return self.move_to_action(updates, duration=duration)
+        return self.move_to_action(updates, duration=duration, hz=hz, easing=easing)
 
-    def home(self, duration=3.0):
-        return self.move_to_action(HOME_ACTION, duration=duration)
-
+    def home(self, duration=3.0, hz=DEFAULT_MOVE_RATE_HZ, easing=DEFAULT_EASING):
+        return self.move_to_action(HOME_ACTION, duration=duration, hz=hz, easing=easing)

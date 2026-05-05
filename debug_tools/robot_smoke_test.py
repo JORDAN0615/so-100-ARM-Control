@@ -8,9 +8,20 @@ camera, tags, or HTTP server code in the loop.
 
 import argparse
 import json
+from pathlib import Path
 import sys
 
-from so100_control import DEFAULT_PORT, DEFAULT_ROBOT_ID, JOINT_LIMITS_DEG, SO100Controller
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from so100_control import (
+    DEFAULT_EASING,
+    DEFAULT_MOVE_RATE_HZ,
+    DEFAULT_PORT,
+    DEFAULT_ROBOT_ID,
+    JOINT_LIMITS_DEG,
+    SO100Controller,
+)
 
 
 def print_json(data):
@@ -28,11 +39,15 @@ def parse_args():
 
     home = subparsers.add_parser("home", help="Move robot to HOME_ACTION")
     home.add_argument("--duration", type=float, default=3.0)
+    home.add_argument("--move-rate-hz", type=float, default=DEFAULT_MOVE_RATE_HZ)
+    home.add_argument("--easing", choices=["smoothstep", "linear"], default=DEFAULT_EASING)
 
     move_joint = subparsers.add_parser("move-joint", help="Move one joint by a small delta in degrees")
     move_joint.add_argument("joint", choices=sorted(JOINT_LIMITS_DEG.keys()))
     move_joint.add_argument("delta_deg", type=float)
     move_joint.add_argument("--duration", type=float, default=0.5)
+    move_joint.add_argument("--move-rate-hz", type=float, default=DEFAULT_MOVE_RATE_HZ)
+    move_joint.add_argument("--easing", choices=["smoothstep", "linear"], default=DEFAULT_EASING)
     move_joint.add_argument(
         "--max-delta",
         type=float,
@@ -55,7 +70,7 @@ def main():
             return
 
         if args.command == "home":
-            print_json(controller.home(duration=args.duration))
+            print_json(controller.home(duration=args.duration, hz=args.move_rate_hz, easing=args.easing))
             return
 
         if args.command == "move-joint":
@@ -66,7 +81,12 @@ def main():
                 )
 
             before = controller.get_observation()
-            after = controller.move_delta({args.joint: args.delta_deg}, duration=args.duration)
+            after = controller.move_delta(
+                {args.joint: args.delta_deg},
+                duration=args.duration,
+                hz=args.move_rate_hz,
+                easing=args.easing,
+            )
             print_json({
                 "joint": args.joint,
                 "delta_deg": args.delta_deg,
