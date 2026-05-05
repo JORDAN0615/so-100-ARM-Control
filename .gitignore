@@ -1,0 +1,28 @@
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Runtime logs and generated run traces
+logs/
+*.log
+calibration/*.jsonl
+
+# Archived / unused experiments
+archived_unused/
+
+# Local agent / skill configuration
+.agents/
+.agent/
+.claude/
+skills/
+skills-lock.json
+
+# OS/editor noise
+.DS_Store
+.vscode/
+.idea/
+
+# Local notes / reference documents
+*.md
+!README.md
+*.pdf
