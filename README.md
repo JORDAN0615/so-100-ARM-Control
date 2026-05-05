@@ -2,7 +2,7 @@
 
 ![SO-100 AprilTag IK demo](assets/so100-apriltag-ik-demo.gif)
 
-## Hermes Age 控制手臂
+## Hermes Agent 控制手臂
 
 ![Hermes Age 控制手臂](assets/hermes-age-controls-so100.gif)
 
