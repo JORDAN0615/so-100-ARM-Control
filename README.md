@@ -2,6 +2,10 @@
 
 ![SO-100 AprilTag IK demo](assets/so100-apriltag-ik-demo.gif)
 
+## Hermes Age 控制手臂
+
+![Hermes Age 控制手臂](assets/hermes-age-controls-so100.gif)
+
 This project moves a SO-100 arm toward an AprilTag-marked object using:
 
 - Intel RealSense D435i as a fixed eye-to-hand camera
