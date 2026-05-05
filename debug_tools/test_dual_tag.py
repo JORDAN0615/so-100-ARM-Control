@@ -5,12 +5,13 @@ Detects two tags simultaneously and shows their relative positions
 """
 
 import sys
+import argparse
 import numpy as np
 import cv2
 
 from camera import RealSenseCamera
 from detector import AprilTagDetector
-from config import CAMERA_WIDTH, CAMERA_HEIGHT, CAMERA_FPS, TAG_FAMILY, TAG_SIZE, ARM_TAG_ID, OBJECT_TAG_ID
+from config import CAMERA_WIDTH, CAMERA_HEIGHT, CAMERA_FPS, TAG_FAMILY, TAG_SIZE, TAG_SIZE_BY_KEY, ARM_TAG_ID, OBJECT_TAG_ID
 
 
 SUCCESS_RANGE_LOW_ARM_OBJECT = np.array([-0.03, -0.25, -0.04], dtype=float)
@@ -27,6 +28,11 @@ def axis_status_text(delta, within_axis):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Test AprilTag detection with RealSense Camera")
+    parser.add_argument("--tag-family", default=TAG_FAMILY)
+    parser.add_argument("--tag-size", type=float, default=TAG_SIZE)
+    args = parser.parse_args()
+
     print("啟動 D435i 相機...")
     camera = RealSenseCamera(width=CAMERA_WIDTH, height=CAMERA_HEIGHT, fps=CAMERA_FPS)
     try:
@@ -41,11 +47,13 @@ def main():
     print(f"相機內參：fx={intrinsics['fx']:.2f} fy={intrinsics['fy']:.2f} cx={intrinsics['cx']:.2f} cy={intrinsics['cy']:.2f}")
 
     detector = AprilTagDetector(
-        tag_family=TAG_FAMILY,
-        tag_size=TAG_SIZE,
+        tag_family=args.tag_family,
+        tag_size=args.tag_size,
         camera_params=camera_params,
+        tag_size_by_id=TAG_SIZE_BY_KEY,
     )
 
+    print(f"AprilTag family={args.tag_family} default_size={args.tag_size:.4f}m")
     print(f"偵測目標：Arm Tag ID={ARM_TAG_ID}, Object Tag ID={OBJECT_TAG_ID}")
     print(
         "成功條件 Arm-Obj: "
@@ -64,6 +72,7 @@ def main():
 
         detections = detector.detect(color_image)
         det_map = {det["id"]: det for det in detections}
+        seen_ids = sorted(det_map.keys())
 
         arm_det = det_map.get(ARM_TAG_ID)
         obj_det = det_map.get(OBJECT_TAG_ID)
@@ -144,6 +153,7 @@ def main():
             cv2.putText(color_image, "NOT YET", (10, 70),
                        cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 3)
 
+        status.insert(0, f"Seen IDs={seen_ids}")
         status_text = " | ".join(status)
         cv2.putText(color_image, status_text, (10, 30),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)

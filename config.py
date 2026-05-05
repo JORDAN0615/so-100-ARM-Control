@@ -10,8 +10,13 @@ CAMERA_HEIGHT = 720
 CAMERA_FPS = 30
 
 # --- AprilTag 設定 ---
-TAG_FAMILY = "tag36h11"
-TAG_SIZE = 0.015                    # Tag 外框邊長（公尺）
+TAG_FAMILY = "tag25h9"
+TAG_SIZE = 0.0117                   # 預設 Tag 外框邊長（公尺）
+TAG_SIZE_BY_KEY = {
+    "tag25h9:3": 0.0117,
+    "tag25h9:4": 0.0117,
+    "tag25h9:5": 0.0117,
+}
                   # 校準用 Tag（固定在工作台）
 ARM_TAG_ID = 1                     # 手臂上的 Tag（貼在夾爪）
 OBJECT_TAG_ID = 2                  # 物體上的 Tag

@@ -9,15 +9,23 @@ import pupil_apriltags as apriltag
 
 
 class AprilTagDetector:
-    def __init__(self, tag_family="tag36h11", tag_size=0.08, camera_params=None):
+    def __init__(self, tag_family="tag36h11", tag_size=0.08, camera_params=None, tag_size_by_id=None):
         """
         Args:
             tag_family: AprilTag family（預設 tag36h11）
-            tag_size: Tag 外框邊長（公尺）
+            tag_size: 預設 Tag 外框邊長（公尺）
             camera_params: [fx, fy, cx, cy] 相機內參
+            tag_size_by_id: optional per-tag actual sizes in meters
         """
         self.tag_family = tag_family
-        self.tag_size = tag_size
+        self.tag_size = float(tag_size)
+        self.tag_size_by_id = {}
+        for key, value in (tag_size_by_id or {}).items():
+            try:
+                normalized_key = int(key)
+            except (TypeError, ValueError):
+                normalized_key = str(key)
+            self.tag_size_by_id[normalized_key] = float(value)
         self.camera_params = camera_params
         self.detector = apriltag.Detector(
             families=tag_family,
@@ -32,6 +40,8 @@ class AprilTagDetector:
         Returns:
             list[dict]: 每個偵測到的 tag 為一個 dict
             - id: Tag ID
+            - family: Tag family
+            - key: family:id
             - corners: (4, 2) 像素座標
             - center: (2,) 中心像素
             - pose_t: (3,) translation（公尺）
@@ -51,15 +61,23 @@ class AprilTagDetector:
 
         results = []
         for det in dets:
+            family = det.tag_family.decode() if isinstance(det.tag_family, bytes) else det.tag_family
+            key = f"{family}:{int(det.tag_id)}"
             info = {
                 "id": det.tag_id,
-                "family": det.tag_family.decode() if isinstance(det.tag_family, bytes) else det.tag_family,
+                "family": family,
+                "key": key,
                 "corners": det.corners,
                 "center": det.center,
             }
             if hasattr(det, "pose_t"):
-                info["pose_t"] = np.array(det.pose_t).flatten()
+                pose_t = np.array(det.pose_t).flatten()
+                actual_size = self.tag_size_by_id.get(key, self.tag_size_by_id.get(int(det.tag_id), self.tag_size))
+                if actual_size != self.tag_size:
+                    pose_t = pose_t * (actual_size / self.tag_size)
+                info["pose_t"] = pose_t
                 info["pose_R"] = np.array(det.pose_R)
+                info["tag_size"] = actual_size
             results.append(info)
 
         return results

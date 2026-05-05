@@ -18,6 +18,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stdout
 import json
 import os
 import signal
@@ -40,6 +41,7 @@ from config import (
     TAG_DETECTION_TIMEOUT,
     TAG_FAMILY,
     TAG_SIZE,
+    TAG_SIZE_BY_KEY,
 )
 from official_ik_bridge import (
     DEFAULT_TARGET_FRAME_NAME,
@@ -51,6 +53,7 @@ from so100_control import DEFAULT_PORT, DEFAULT_ROBOT_ID
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CALIBRATION = os.path.join(ROOT_DIR, CALIBRATION_FILE)
+DEFAULT_OBJECTS_FILE = os.path.join(ROOT_DIR, "objects.json")
 _ACTIVE_CLEANUPS = []
 
 
@@ -84,6 +87,100 @@ def vec3_dict(v):
     return {"x": float(v[0]), "y": float(v[1]), "z": float(v[2])}
 
 
+def tag_key(family: str, tag_id: int) -> str:
+    return f"{family}:{int(tag_id)}"
+
+
+def default_offset_dict():
+    return {"x": 0.0, "y": 0.0, "z": 0.08}
+
+
+def default_tolerance_dict():
+    return {"x": 0.03, "y": 0.03, "z": 0.03}
+
+
+def load_objects(path: str) -> dict:
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"objects file not found: {path}")
+    with open(path, "r", encoding="utf-8") as f:
+        objects = json.load(f)
+    if not isinstance(objects, dict):
+        raise RuntimeError("objects file must contain a JSON object")
+
+    seen_tag_keys = {}
+    for name, spec in objects.items():
+        if not isinstance(spec, dict):
+            raise RuntimeError(f"object '{name}' must be a JSON object")
+        if "tag_id" not in spec:
+            raise RuntimeError(f"object '{name}' missing tag_id")
+        tag_id = int(spec["tag_id"])
+        family = spec.get("tag_family", "tag36h11")
+        key = tag_key(family, tag_id)
+        if key in seen_tag_keys:
+            raise RuntimeError(
+                f"tag {key} is used by both '{seen_tag_keys[key]}' and '{name}'"
+            )
+        seen_tag_keys[key] = name
+    return objects
+
+
+def resolve_object(objects: dict, query: str) -> tuple[str, dict]:
+    query_norm = str(query).strip().casefold()
+    for name, spec in objects.items():
+        if query_norm == str(name).casefold():
+            return name, spec
+        display_name = spec.get("display_name")
+        if display_name is not None and query_norm == str(display_name).casefold():
+            return name, spec
+        for alias in spec.get("aliases", []):
+            if query_norm == str(alias).casefold():
+                return name, spec
+    available = sorted(objects.keys())
+    raise RuntimeError(f"unknown object '{query}'. available_objects={available}")
+
+
+def object_by_tag_id(objects: dict) -> dict[int, tuple[str, dict]]:
+    return {
+        tag_key(spec.get("tag_family", "tag36h11"), int(spec["tag_id"])): (name, spec)
+        for name, spec in objects.items()
+    }
+
+
+def spec_vec(spec: dict, key: str, fallback: dict) -> dict:
+    value = spec.get(key, {})
+    if not isinstance(value, dict):
+        value = {}
+    return {
+        "x": float(value.get("x", fallback["x"])),
+        "y": float(value.get("y", fallback["y"])),
+        "z": float(value.get("z", fallback["z"])),
+    }
+
+
+def build_offset_from_args(args, spec: dict | None = None) -> np.ndarray:
+    base = spec_vec(spec or {}, "offset", default_offset_dict())
+    return np.array(
+        [
+            base["x"] if args.offset_x is None else args.offset_x,
+            base["y"] if args.offset_y is None else args.offset_y,
+            base["z"] if args.offset_z is None else args.offset_z,
+        ],
+        dtype=float,
+    )
+
+
+def build_tolerance_from_args(args, spec: dict | None = None) -> np.ndarray:
+    base = spec_vec(spec or {}, "tolerance", default_tolerance_dict())
+    return np.array(
+        [
+            base["x"] if args.tolerance_x is None else args.tolerance_x,
+            base["y"] if args.tolerance_y is None else args.tolerance_y,
+            base["z"] if args.tolerance_z is None else args.tolerance_z,
+        ],
+        dtype=float,
+    )
+
+
 def cam_to_base_point(T_cam2base: np.ndarray, p_cam) -> np.ndarray:
     if np is None:
         raise RuntimeError("numpy is required for IK reference bridge commands")
@@ -111,7 +208,7 @@ def start_camera():
     camera.start()
     intrinsics = camera.get_intrinsics()
     params = [intrinsics["fx"], intrinsics["fy"], intrinsics["cx"], intrinsics["cy"]]
-    detector = AprilTagDetector(TAG_FAMILY, TAG_SIZE, params)
+    detector = AprilTagDetector(TAG_FAMILY, TAG_SIZE, params, tag_size_by_id=TAG_SIZE_BY_KEY)
     return camera, detector
 
 
@@ -128,6 +225,7 @@ def detect_tags(camera, detector, wanted_ids, timeout):
         saw_frame = True
         detections = detector.detect(color_image)
         det_map = {det["id"]: det for det in detections}
+        det_map.update({det["key"]: det for det in detections})
         last_seen = set(det_map.keys())
         if all(tag_id in det_map for tag_id in wanted_ids):
             return det_map, None
@@ -135,7 +233,30 @@ def detect_tags(camera, detector, wanted_ids, timeout):
     if not saw_frame:
         return None, "no camera frame"
     missing = [tag_id for tag_id in wanted_ids if tag_id not in last_seen]
-    return None, f"required tags not detected together; missing={missing}, last_seen={sorted(last_seen)}"
+    return None, (
+        "required tags not detected together; "
+        f"missing={missing}, last_seen={sorted(last_seen, key=str)}"
+    )
+
+
+def detect_visible_tags(camera, detector, timeout):
+    deadline = time.monotonic() + max(float(timeout), 0.0)
+    saw_frame = False
+    last_det_map = {}
+
+    while time.monotonic() <= deadline:
+        color_image, _, _ = camera.get_frames()
+        if color_image is None:
+            continue
+        saw_frame = True
+        detections = detector.detect(color_image)
+        last_det_map = {det["key"]: det for det in detections}
+        if last_det_map:
+            return last_det_map, None
+
+    if not saw_frame:
+        return None, "no camera frame"
+    return last_det_map, None
 
 
 def print_detection_report(det_map, tag_specs, calibration=None):
@@ -296,7 +417,7 @@ def cmd_move_xyz(args) -> int:
         bridge.disconnect()
 
 
-def cmd_move_tag(args) -> int:
+def run_move_tag_flow(args, object_id: int, offset: np.ndarray, tolerances: np.ndarray, log=print) -> dict:
     calibration = load_calibration(args.calibration)
     camera, detector = start_camera()
     register_cleanup(camera.stop)
@@ -304,19 +425,17 @@ def cmd_move_tag(args) -> int:
     bridge.connect()
     register_cleanup(bridge.disconnect)
     try:
-        offset = np.array([args.offset_x, args.offset_y, args.offset_z], dtype=float)
-        tolerances = np.array([args.tolerance_x, args.tolerance_y, args.tolerance_z], dtype=float)
-        print(f"[move-tag] urdf={bridge.urdf_path} frame={bridge.config.target_frame_name}")
-        print("[move-tag] offset_base=" + json.dumps(vec3_dict(offset), ensure_ascii=False))
-        print("[move-tag] tolerance=" + json.dumps(vec3_dict(tolerances), ensure_ascii=False))
+        log(f"[move-tag] urdf={bridge.urdf_path} frame={bridge.config.target_frame_name}")
+        log("[move-tag] offset_base=" + json.dumps(vec3_dict(offset), ensure_ascii=False))
+        log("[move-tag] tolerance=" + json.dumps(vec3_dict(tolerances), ensure_ascii=False))
 
         last_report = None
         for iteration in range(1, int(args.iterations) + 1):
-            det_map, error = detect_tags(camera, detector, [args.object_id], args.timeout)
+            det_map, error = detect_tags(camera, detector, [object_id], args.timeout)
             if error:
                 raise RuntimeError(error)
 
-            obj = det_map[args.object_id]
+            obj = det_map[object_id]
             if "pose_t" not in obj:
                 raise RuntimeError("object tag pose unavailable; check camera params and TAG_SIZE")
 
@@ -340,14 +459,14 @@ def cmd_move_tag(args) -> int:
             predicted_error = predicted_xyz - target_base
             predicted_error_norm = float(np.linalg.norm(predicted_error))
 
-            print(f"[move-tag] iter={iteration}")
-            print("  object_cam=" + json.dumps(vec3_dict(object_cam), ensure_ascii=False))
-            print("  object_base=" + json.dumps(vec3_dict(object_base), ensure_ascii=False))
-            print("  target_base=" + json.dumps(vec3_dict(target_base), ensure_ascii=False))
-            print("  predicted_fk=" + json.dumps(vec3_dict(predicted_xyz), ensure_ascii=False))
-            print("  predicted_error=" + json.dumps(vec3_dict(predicted_error), ensure_ascii=False))
-            print(f"  predicted_error_norm_mm={predicted_error_norm * 1000.0:.1f}")
-            print(json.dumps({"joints": action, "dry_run": bool(args.dry_run)}, ensure_ascii=False, indent=2))
+            log(f"[move-tag] iter={iteration}")
+            log("  object_cam=" + json.dumps(vec3_dict(object_cam), ensure_ascii=False))
+            log("  object_base=" + json.dumps(vec3_dict(object_base), ensure_ascii=False))
+            log("  target_base=" + json.dumps(vec3_dict(target_base), ensure_ascii=False))
+            log("  predicted_fk=" + json.dumps(vec3_dict(predicted_xyz), ensure_ascii=False))
+            log("  predicted_error=" + json.dumps(vec3_dict(predicted_error), ensure_ascii=False))
+            log(f"  predicted_error_norm_mm={predicted_error_norm * 1000.0:.1f}")
+            log(json.dumps({"joints": action, "dry_run": bool(args.dry_run)}, ensure_ascii=False, indent=2))
 
             last_report = {
                 "iteration": iteration,
@@ -358,10 +477,11 @@ def cmd_move_tag(args) -> int:
                 "predicted_error": vec3_dict(predicted_error),
                 "predicted_error_norm_m": predicted_error_norm,
                 "joints": action,
+                "success": False,
             }
 
             if args.dry_run:
-                break
+                return last_report
 
             if predicted_error_norm > args.max_predicted_error and not args.allow_bad_prediction:
                 raise RuntimeError(
@@ -375,9 +495,9 @@ def cmd_move_tag(args) -> int:
             actual_error_norm = float(np.linalg.norm(actual_error))
             success = bool(np.all(np.abs(actual_error) <= tolerances))
 
-            print("  actual_fk=" + json.dumps(vec3_dict(actual_xyz), ensure_ascii=False))
-            print("  actual_error=" + json.dumps(vec3_dict(actual_error), ensure_ascii=False))
-            print(f"  actual_error_norm_mm={actual_error_norm * 1000.0:.1f}")
+            log("  actual_fk=" + json.dumps(vec3_dict(actual_xyz), ensure_ascii=False))
+            log("  actual_error=" + json.dumps(vec3_dict(actual_error), ensure_ascii=False))
+            log(f"  actual_error_norm_mm={actual_error_norm * 1000.0:.1f}")
 
             last_report.update({
                 "actual_fk": vec3_dict(actual_xyz),
@@ -388,20 +508,26 @@ def cmd_move_tag(args) -> int:
             })
 
             if success:
-                print(json.dumps(last_report, ensure_ascii=False, indent=2))
-                return 0
+                return last_report
 
-        if args.dry_run:
-            print(json.dumps(last_report, ensure_ascii=False, indent=2))
-            return 0
-
-        print(json.dumps(last_report, ensure_ascii=False, indent=2))
-        raise RuntimeError(f"max iterations reached: {args.iterations}")
+        if last_report is None:
+            raise RuntimeError("move loop did not run")
+        return last_report
     finally:
         unregister_cleanup(bridge.disconnect)
         unregister_cleanup(camera.stop)
         camera.stop()
         bridge.disconnect()
+
+
+def cmd_move_tag(args) -> int:
+    offset = build_offset_from_args(args)
+    tolerances = build_tolerance_from_args(args)
+    report = run_move_tag_flow(args, args.object_id, offset, tolerances, log=print)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if args.dry_run or report.get("success"):
+        return 0
+    raise RuntimeError(f"max iterations reached: {args.iterations}")
 
 
 def cmd_fk(args) -> int:
@@ -424,6 +550,122 @@ def cmd_fk(args) -> int:
         bridge.disconnect()
 
 
+def cmd_list_objects(args) -> int:
+    objects = load_objects(args.objects)
+    by_tag = object_by_tag_id(objects)
+    calibration = load_calibration(args.calibration)
+
+    result = {
+        "success": True,
+        "objects_file": args.objects,
+        "visible_objects": [],
+        "unknown_tags": [],
+    }
+
+    camera = None
+    with redirect_stdout(sys.stderr):
+        camera, detector = start_camera()
+    register_cleanup(camera.stop)
+    try:
+        with redirect_stdout(sys.stderr):
+            det_map, error = detect_visible_tags(camera, detector, args.timeout)
+        if error:
+            raise RuntimeError(error)
+
+        for key in sorted(det_map.keys()):
+            det = det_map[key]
+            tag_id = int(det["id"])
+            family = det.get("family", "")
+            if "pose_t" not in det:
+                continue
+            pose_t = np.array(det["pose_t"], dtype=float)
+            base = cam_to_base_point(calibration, pose_t)
+            center = np.array(det["center"], dtype=float)
+
+            if key in by_tag:
+                name, spec = by_tag[key]
+                result["visible_objects"].append({
+                    "name": name,
+                    "display_name": spec.get("display_name", name),
+                    "tag_family": family,
+                    "tag_id": int(tag_id),
+                    "tag_size": float(spec.get("tag_size", det.get("tag_size", TAG_SIZE))),
+                    "aliases": list(spec.get("aliases", [])),
+                    "center": {"x": float(center[0]), "y": float(center[1])},
+                    "camera_pose_t": vec3_dict(pose_t),
+                    "base": vec3_dict(base),
+                    "offset": spec_vec(spec, "offset", default_offset_dict()),
+                    "tolerance": spec_vec(spec, "tolerance", default_tolerance_dict()),
+                })
+            else:
+                result["unknown_tags"].append({
+                    "tag_family": family,
+                    "tag_id": int(tag_id),
+                    "center": {"x": float(center[0]), "y": float(center[1])},
+                    "camera_pose_t": vec3_dict(pose_t),
+                    "base": vec3_dict(base),
+                })
+
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        unregister_cleanup(camera.stop)
+        with redirect_stdout(sys.stderr):
+            camera.stop()
+
+
+def compact_move_object_report(name: str, spec: dict, report: dict) -> dict:
+    compact = {
+        "success": bool(report.get("success")),
+        "name": name,
+        "display_name": spec.get("display_name", name),
+        "tag_family": spec.get("tag_family", "tag36h11"),
+        "tag_id": int(spec["tag_id"]),
+        "iterations_used": int(report.get("iteration", 0)),
+        "object_base": report.get("object_base"),
+        "target_base": report.get("target_base"),
+    }
+    if "actual_error" in report:
+        compact["final_error_m"] = report["actual_error"]
+        compact["final_error_norm_mm"] = float(report.get("actual_error_norm_m", 0.0)) * 1000.0
+    elif "predicted_error" in report:
+        compact["predicted_error_m"] = report["predicted_error"]
+        compact["predicted_error_norm_mm"] = float(report.get("predicted_error_norm_m", 0.0)) * 1000.0
+    return compact
+
+
+def cmd_move_object(args) -> int:
+    objects = load_objects(args.objects)
+    name, spec = resolve_object(objects, args.name)
+    object_id = tag_key(spec.get("tag_family", "tag36h11"), int(spec["tag_id"]))
+    offset = build_offset_from_args(args, spec)
+    tolerances = build_tolerance_from_args(args, spec)
+
+    def log(message):
+        if args.verbose:
+            print(message, file=sys.stderr)
+
+    with redirect_stdout(sys.stderr):
+        report = run_move_tag_flow(args, object_id, offset, tolerances, log=log)
+
+    if args.verbose:
+        result = {
+            "success": bool(report.get("success")),
+            "name": name,
+            "display_name": spec.get("display_name", name),
+            "tag_family": spec.get("tag_family", "tag36h11"),
+            "tag_id": int(spec["tag_id"]),
+            "report": report,
+        }
+    else:
+        result = compact_move_object_report(name, spec, report)
+
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.dry_run or report.get("success"):
+        return 0
+    return 1
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="Official SO-100 IK reference bridge")
     parser.add_argument("--port", default=DEFAULT_PORT, help="SO-100 serial port")
@@ -438,6 +680,11 @@ def build_parser():
         "--calibration",
         default=DEFAULT_CALIBRATION,
         help="calibration.npy containing T_cam2base",
+    )
+    parser.add_argument(
+        "--objects",
+        default=DEFAULT_OBJECTS_FILE,
+        help="objects.json mapping object names and aliases to AprilTag IDs",
     )
 
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -485,24 +732,56 @@ def build_parser():
         help="Detect an AprilTag, transform it to base frame, and move to it through official IK",
     )
     move_tag.add_argument("--object-id", type=int, default=OBJECT_TAG_ID)
-    move_tag.add_argument("--offset-x", type=float, default=0.0)
-    move_tag.add_argument("--offset-y", type=float, default=0.0)
-    move_tag.add_argument("--offset-z", type=float, default=0.08)
+    move_tag.add_argument("--offset-x", type=float, default=None)
+    move_tag.add_argument("--offset-y", type=float, default=None)
+    move_tag.add_argument("--offset-z", type=float, default=None)
     move_tag.add_argument("--roll", type=float, default=0.0)
     move_tag.add_argument("--pitch", type=float, default=0.0)
     move_tag.add_argument("--yaw", type=float, default=0.0)
     move_tag.add_argument("--timeout", type=float, default=TAG_DETECTION_TIMEOUT)
     move_tag.add_argument("--duration", type=float, default=3.0)
     move_tag.add_argument("--iterations", type=int, default=1)
-    move_tag.add_argument("--tolerance-x", type=float, default=0.03)
-    move_tag.add_argument("--tolerance-y", type=float, default=0.03)
-    move_tag.add_argument("--tolerance-z", type=float, default=0.03)
+    move_tag.add_argument("--tolerance-x", type=float, default=None)
+    move_tag.add_argument("--tolerance-y", type=float, default=None)
+    move_tag.add_argument("--tolerance-z", type=float, default=None)
     move_tag.add_argument("--max-predicted-error", type=float, default=0.03)
     move_tag.add_argument("--allow-bad-prediction", action="store_true")
     move_tag.add_argument("--orientation-weight", type=float, default=0.2)
     move_tag.add_argument("--free-orientation", action="store_true")
     move_tag.add_argument("--dry-run", action="store_true")
     move_tag.set_defaults(func=cmd_move_tag)
+
+    list_objects = sub.add_parser(
+        "list-objects",
+        help="Print visible known objects as JSON for agent use",
+    )
+    list_objects.add_argument("--timeout", type=float, default=TAG_DETECTION_TIMEOUT)
+    list_objects.set_defaults(func=cmd_list_objects)
+
+    move_object = sub.add_parser(
+        "move-object",
+        help="Resolve an object name or alias, then move to its configured tag",
+    )
+    move_object.add_argument("--name", required=True)
+    move_object.add_argument("--offset-x", type=float, default=None)
+    move_object.add_argument("--offset-y", type=float, default=None)
+    move_object.add_argument("--offset-z", type=float, default=None)
+    move_object.add_argument("--roll", type=float, default=0.0)
+    move_object.add_argument("--pitch", type=float, default=0.0)
+    move_object.add_argument("--yaw", type=float, default=0.0)
+    move_object.add_argument("--timeout", type=float, default=TAG_DETECTION_TIMEOUT)
+    move_object.add_argument("--duration", type=float, default=3.0)
+    move_object.add_argument("--iterations", type=int, default=1)
+    move_object.add_argument("--tolerance-x", type=float, default=None)
+    move_object.add_argument("--tolerance-y", type=float, default=None)
+    move_object.add_argument("--tolerance-z", type=float, default=None)
+    move_object.add_argument("--max-predicted-error", type=float, default=0.03)
+    move_object.add_argument("--allow-bad-prediction", action="store_true")
+    move_object.add_argument("--orientation-weight", type=float, default=0.2)
+    move_object.add_argument("--free-orientation", action="store_true")
+    move_object.add_argument("--dry-run", action="store_true")
+    move_object.add_argument("--verbose", action="store_true")
+    move_object.set_defaults(func=cmd_move_object)
 
     fk = sub.add_parser("fk", help="Print the current forward kinematics pose")
     fk.set_defaults(func=cmd_fk)

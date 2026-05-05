@@ -27,6 +27,7 @@ from config import (
     CAMERA_FPS,
     TAG_FAMILY,
     TAG_SIZE,
+    TAG_SIZE_BY_KEY,
     ARM_TAG_ID,
     CALIBRATION_FILE,
     TAG_DETECTION_TIMEOUT,
@@ -67,7 +68,7 @@ def start_detector():
     camera.start()
     intr = camera.get_intrinsics()
     camera_params = [intr["fx"], intr["fy"], intr["cx"], intr["cy"]]
-    detector = AprilTagDetector(TAG_FAMILY, TAG_SIZE, camera_params)
+    detector = AprilTagDetector(TAG_FAMILY, TAG_SIZE, camera_params, tag_size_by_id=TAG_SIZE_BY_KEY)
     return camera, detector
 
 

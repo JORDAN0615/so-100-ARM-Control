@@ -1,0 +1,29 @@
+{
+  "utility_knife": {
+    "tag_id": 3,
+    "tag_family": "tag25h9",
+    "tag_size": 0.0117,
+    "display_name": "美工刀",
+    "aliases": ["刀子", "美工刀片", "tag3"],
+    "offset": {"x": 0.0, "y": 0.0, "z": 0.05},
+    "tolerance": {"x": 0.02, "y": 0.02, "z": 0.02}
+  },
+  "scissors": {
+    "tag_id": 4,
+    "tag_family": "tag25h9",
+    "tag_size": 0.0117,
+    "display_name": "剪刀",
+    "aliases": ["剪子", "tag4"],
+    "offset": {"x": 0.0, "y": 0.0, "z": 0.05},
+    "tolerance": {"x": 0.02, "y": 0.02, "z": 0.02}
+  },
+  "box": {
+    "tag_id": 5,
+    "tag_family": "tag25h9",
+    "tag_size": 0.0117,
+    "display_name": "紙箱",
+    "aliases": ["箱子", "紙盒", "tag5"],
+    "offset": {"x": 0.0, "y": 0.0, "z": 0.05},
+    "tolerance": {"x": 0.02, "y": 0.02, "z": 0.02}
+  }
+}
