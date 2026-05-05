@@ -55,6 +55,14 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CALIBRATION = os.path.join(ROOT_DIR, CALIBRATION_FILE)
 DEFAULT_OBJECTS_FILE = os.path.join(ROOT_DIR, "objects.json")
 _ACTIVE_CLEANUPS = []
+READY_POSE = {
+    "shoulder_pan.pos": -1.14,
+    "shoulder_lift.pos": -68.92,
+    "elbow_flex.pos": 51.43,
+    "wrist_flex.pos": 88.22,
+    "wrist_roll.pos": 81.19,
+    "gripper.pos": 1.3,
+}
 
 
 def register_cleanup(callback):
@@ -417,6 +425,13 @@ def cmd_move_xyz(args) -> int:
         bridge.disconnect()
 
 
+def return_to_ready_pose(bridge: OfficialIKBridge, args, log=print) -> dict | None:
+    if args.dry_run or args.no_return_pose:
+        return None
+    log("[move-tag] returning to ready pose")
+    return bridge.robot.move_to_action(READY_POSE, duration=args.return_duration)
+
+
 def run_move_tag_flow(args, object_id: int, offset: np.ndarray, tolerances: np.ndarray, log=print) -> dict:
     calibration = load_calibration(args.calibration)
     camera, detector = start_camera()
@@ -508,10 +523,18 @@ def run_move_tag_flow(args, object_id: int, offset: np.ndarray, tolerances: np.n
             })
 
             if success:
+                return_obs = return_to_ready_pose(bridge, args, log=log)
+                if return_obs is not None:
+                    last_report["return_pose"] = READY_POSE
+                    last_report["observation_after_return"] = return_obs
                 return last_report
 
         if last_report is None:
             raise RuntimeError("move loop did not run")
+        return_obs = return_to_ready_pose(bridge, args, log=log)
+        if return_obs is not None:
+            last_report["return_pose"] = READY_POSE
+            last_report["observation_after_return"] = return_obs
         return last_report
     finally:
         unregister_cleanup(bridge.disconnect)
@@ -749,6 +772,8 @@ def build_parser():
     move_tag.add_argument("--orientation-weight", type=float, default=0.2)
     move_tag.add_argument("--free-orientation", action="store_true")
     move_tag.add_argument("--dry-run", action="store_true")
+    move_tag.add_argument("--return-duration", type=float, default=3.0)
+    move_tag.add_argument("--no-return-pose", action="store_true")
     move_tag.set_defaults(func=cmd_move_tag)
 
     list_objects = sub.add_parser(
@@ -780,6 +805,8 @@ def build_parser():
     move_object.add_argument("--orientation-weight", type=float, default=0.2)
     move_object.add_argument("--free-orientation", action="store_true")
     move_object.add_argument("--dry-run", action="store_true")
+    move_object.add_argument("--return-duration", type=float, default=3.0)
+    move_object.add_argument("--no-return-pose", action="store_true")
     move_object.add_argument("--verbose", action="store_true")
     move_object.set_defaults(func=cmd_move_object)
 

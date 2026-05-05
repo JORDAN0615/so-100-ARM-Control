@@ -91,7 +91,23 @@ Current behavior:
 - `--duration 3` means each movement step takes 3 seconds.
 - `--iterations 10` means it can retry up to 10 detect -> IK -> move cycles.
 - The script stops early when FK error is inside the tolerance.
+- After success or max iterations, the arm returns to the configured ready pose.
 - `--allow-bad-prediction` forces motion even when predicted FK error is large. Use it only while watching the robot.
+
+Current ready pose:
+
+```json
+{
+  "shoulder_pan.pos": -1.14,
+  "shoulder_lift.pos": -68.92,
+  "elbow_flex.pos": 51.43,
+  "wrist_flex.pos": 88.22,
+  "wrist_roll.pos": 81.19,
+  "gripper.pos": 1.3
+}
+```
+
+Use `--no-return-pose` to skip returning, or `--return-duration` to change the return movement duration.
 
 ## Agent Object Commands
 
