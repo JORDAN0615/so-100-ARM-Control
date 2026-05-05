@@ -1,5 +1,7 @@
 # SO-100 AprilTag IK Demo
 
+![SO-100 AprilTag IK demo](assets/so100-apriltag-ik-demo.gif)
+
 This project moves a SO-100 arm toward an AprilTag-marked object using:
 
 - Intel RealSense D435i as a fixed eye-to-hand camera
@@ -270,4 +272,3 @@ Ignored:
 - `logs/`
 - `__pycache__/`
 - local notes other than `README.md`
-
